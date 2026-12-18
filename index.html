@@ -1,0 +1,131 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Piyush: prism</title>
+<meta name="description" content="A pixel-art prism that turns into a brain, a planet, a particle collision and music when you hover it.">
+<style>
+  :root { --sky: #05060d; --dim: #8b90a1; --text: #dcebff; color-scheme: dark; }
+  * { box-sizing: border-box; }
+  html, body { height: 100%; margin: 0; }
+  body { background: var(--sky); color: var(--text); font: 15px/1.4 ui-monospace, "SF Mono", Menlo, Consolas, monospace; overflow: hidden; }
+  header { position: absolute; z-index: 2; top: 0; left: 0; padding: 24px 28px; }
+  h1 { margin: 0 0 8px; line-height: 0; }
+  header a { color: var(--dim); text-underline-offset: 3px; }
+  header a:hover { color: var(--text); }
+  #stage { position: relative; width: 100%; height: 100vh; height: 100dvh; min-height: 320px; overflow: hidden; }
+  #view { position: absolute; top: 0; image-rendering: pixelated; touch-action: manipulation; }
+  :focus-visible { outline: 2px solid var(--text); outline-offset: 3px; }
+  #view:focus-visible { outline-offset: -6px; }
+  canvas.word { image-rendering: pixelated; }
+</style>
+</head>
+<body>
+<header>
+  <h1><span data-word="PIYUSH" data-px="4" data-color="#dcebff"></span></h1>
+  <a href="https://github.com/piyushsrsahu">github</a>
+</header>
+<main id="stage">
+  <canvas id="view" tabindex="0" role="button" aria-label="A pixel-art glass prism spinning above the moon, splitting a white beam into a rainbow. Press Enter to change its shape: brain, planet, particle collision, music notes. Press Escape for the prism."></canvas>
+</main>
+<script src="scene.js"></script>
+<script>
+(() => {
+  // ---- pixel lettering, so the words match the art ----
+  const FONT = { P: "11110 10001 11110 10000 10000", I: "111 010 010 010 111", Y: "10001 01010 00100 00100 00100", U: "10001 10001 10001 10001 01110", S: "01111 10000 01110 00001 11110", H: "10001 10001 11111 10001 10001" };
+  document.querySelectorAll("[data-word]").forEach(el => {
+    const g = [...el.dataset.word].map(ch => FONT[ch].split(" ")), px = +(el.dataset.px || 2);
+    const c = document.createElement("canvas"), w = g.reduce((n, r) => n + r[0].length + 1, -1);
+    c.width = w; c.height = 5; c.className = "word"; c.style.width = w * px + "px"; c.style.height = 5 * px + "px";
+    c.setAttribute("role", "img"); c.setAttribute("aria-label", el.dataset.word.toLowerCase());
+    const k = c.getContext("2d"); k.fillStyle = el.dataset.color; let x = 0;
+    for (const r of g) { r.forEach((row, y) => [...row].forEach((b, i) => b === "1" && k.fillRect(x + i, y, 1, 1))); x += r[0].length + 1; }
+    el.replaceChildren(c);
+  });
+
+  // ---- scene ----
+  const P = PrismScene, W = P.W;
+  const view = document.getElementById("view"), stage = document.getElementById("stage"), ctx = view.getContext("2d");
+  const title = document.querySelector("header");
+  let scene, H = 0, made = "", frame, out, idx;
+  const lut = new Uint32Array(P.PAL.map(h => { const n = parseInt(h, 16); return (255 << 24 | (n & 255) << 16 | (n >> 8 & 255) << 8 | n >> 16) >>> 0; }));
+  const calm = matchMedia("(prefers-reduced-motion: reduce)");
+
+  // Scale to the width, then draw as much sky and moon as the height needs.
+  function fit() {
+    const w = stage.clientWidth, h = stage.clientHeight, d = devicePixelRatio || 1;
+    const s = Math.max(1, Math.ceil(Math.max(Math.min(w / W, h / 106), w < 760 ? w / 132 : 0) * d)) / d;
+    const rows = Math.ceil(h / s), spare = rows - 128;
+    const top = 4 * Math.round((spare > 0 ? spare * .58 : spare * .4) / 4);
+    const over = W * s - w, left = over > 0 ? Math.min(0, Math.max(-over, w / 2 - P.CX * s)) : -over / 2;
+    const quiet = [-left / s, 0, (title.offsetWidth - left) / s, title.offsetHeight / s].map(Math.round), key = [rows, ...quiet].join();
+    if (key !== made) {
+      made = key; H = rows; scene = P.create(H, top, quiet); view.width = W; view.height = H;
+      frame = ctx.createImageData(W, H); out = new Uint32Array(frame.data.buffer); idx = new Uint8Array(W * H);
+    }
+    view.style.width = W * s + "px"; view.style.height = H * s + "px"; view.style.left = left + "px";
+  }
+  addEventListener("resize", () => { fit(); draw(); });
+
+  // ---- which shape are we heading to? 0 is the prism, and home ----
+  const raw = [1, 0, 0, 0, 0], MORPH = .9, STAY = 3.4;
+  let goal = 0, next = 1, onPrism = false, held = 0, home = 0, clock = 0, last = 0;
+  function go(n) {
+    clearTimeout(home); home = 0;
+    if (n === goal) return;
+    goal = n;
+    stage.dataset.shape = P.SHAPES[n];
+    if (calm.matches) { raw.fill(0); raw[n] = 1; draw(); }
+  }
+  const leave = () => { clearTimeout(home); home = setTimeout(() => go(0), 180); };
+  const advance = () => { go(next); next = next % 4 + 1; held = 0; };
+
+  // What is under the pointer: "prism", a colour's shape number, or 0 for empty space.
+  const under = e => {
+    const b = view.getBoundingClientRect(), x = (e.clientX - b.left) / b.width * W, y = (e.clientY - b.top) / b.height * H;
+    return Math.abs(x - P.CX) < 44 && Math.abs(y - scene.cy) < 40 ? "prism" : scene.rayAt(x, y);
+  };
+  let was = 0;
+  function point(now) {
+    view.style.cursor = now ? "pointer" : "";
+    if (now === was) return;
+    was = now; onPrism = now === "prism";
+    if (onPrism) { if (goal === 0) advance(); else { clearTimeout(home); held = 0; } }   // coming in from a colour keeps its shape
+    else if (now) { go(now); next = now % 4 + 1; }
+    else leave();
+  }
+  view.addEventListener("pointermove", e => { if (e.pointerType !== "touch") point(under(e)); });
+  view.addEventListener("pointerleave", e => { if (e.pointerType !== "touch") point(0); });
+  view.addEventListener("click", e => { const u = under(e); if (u === "prism") advance(); else go(u); });
+  view.addEventListener("keydown", e => {
+    if (e.key === "Enter" || e.key === " ") { e.preventDefault(); advance(); } else if (e.key === "Escape") go(0);
+  });
+
+
+  function weights() {
+    const w = raw.map(v => v * v * (3 - 2 * v)), sum = w.reduce((a, b) => a + b, 0);
+    return w.map(v => v / sum);
+  }
+  function draw() {
+    scene.render(idx, clock % P.LOOP, weights());
+    for (let i = 0; i < idx.length; i++) out[i] = lut[idx[i]];
+    ctx.putImageData(frame, 0, 0);
+  }
+  function tick(ms) {
+    requestAnimationFrame(tick);
+    const dt = Math.min((ms - last) / 1000, .1); if (dt < .015) return; last = ms;
+    if (calm.matches) return;
+    clock += dt;
+    if (onPrism && (held += dt) > STAY) advance();
+    if (raw[goal] < 1) {
+      const a = raw[goal], b = Math.min(1, a + dt / MORPH), k = a < 1 ? (1 - b) / (1 - a) : 0;
+      for (let i = 0; i < raw.length; i++) raw[i] = i === goal ? b : raw[i] * k;
+    }
+    draw();
+  }
+  fit(); draw(); requestAnimationFrame(tick);
+})();
+</script>
+</body>
+</html>
